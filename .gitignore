@@ -1,0 +1,28 @@
+# Build output and local caches
+target/
+.m2/
+.tmp/
+*.part
+
+# Downloaded tools (FFmpeg, Kokoro, whisper, Piper, JDK/JRE, Maven, Claude CLI): re-created by setup.ps1
+tools/
+
+# Generated videos, caches, OAuth tokens, hardware report
+data/
+
+# Secrets - never commit
+.env
+client_secret.json
+client_secret*.json
+.claude-home/
+
+# User music (license is the user's responsibility)
+assets/music/*
+!assets/music/.gitkeep
+
+# IDE / OS
+.vscode/
+.idea/
+*.iml
+Thumbs.db
+hs_err_pid*.log

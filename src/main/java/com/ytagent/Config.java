@@ -102,7 +102,11 @@ public final class Config {
 
     public Path dataDir() { return path("DATA_DIR", "data"); }
 
-    public Path tmpDir() { return path("TMP_DIR", ".tmp"); }
+    public Path tmpDir() {
+        Path dir = path("TMP_DIR", ".tmp");
+        try { java.nio.file.Files.createDirectories(dir); } catch (java.io.IOException ignored) { }
+        return dir;
+    }
 
     public Format format(String name) {
         return switch (name) {

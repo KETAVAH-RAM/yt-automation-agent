@@ -56,11 +56,26 @@ public final class Store {
         Json.write(runDir.resolve("run.json"), run);
     }
 
+    /**
+     * One shared Video object per folder for this process, so the job thread, upload thread and dashboard all
+     * mutate and save the same data (no lost updates). File changes from another process (e.g. CLI while the
+     * dashboard runs) are picked up when the file's timestamp moves.
+     */
+    private static final java.util.concurrent.ConcurrentHashMap<Path, Video> CACHE = new java.util.concurrent.ConcurrentHashMap<>();
+
+    static Video of(Path folder) {
+        Path key = folder.toAbsolutePath().normalize();
+        Video v = CACHE.computeIfAbsent(key, Video::new);
+        v.refreshIfChangedOnDisk();
+        return v;
+    }
+
     public static List<Video> allVideos() {
         try (Stream<Path> s = Files.walk(runsDir(), 4)) {
-            return s.filter(p -> p.getFileName().toString().equals("video.json"))
-                    .map(p -> new Video(p.getParent()))
-                    .sorted(Comparator.comparing((Video v) -> v.data().path("created_at").asText()).reversed())
+            List<Video> list = s.filter(p -> p.getFileName().toString().equals("video.json"))
+                    .map(p -> of(p.getParent())).toList();
+            return list.stream()
+                    .sorted(Comparator.comparing(Video::createdAt).reversed())
                     .toList();
         } catch (IOException e) {
             throw new UncheckedIOException(e);
@@ -76,31 +91,69 @@ public final class Store {
     public static final class Video {
         private final Path folder;
         private ObjectNode data;
+        private long loadedMtime;
 
-        public Video(Path folder) {
+        private Video(Path folder) {
             this.folder = folder;
             Path f = folder.resolve("video.json");
             this.data = Files.exists(f) ? (ObjectNode) Json.read(f) : Json.object();
+            this.loadedMtime = mtime();
         }
 
         public static Video create(Path runDir, String format, JsonNode idea) {
-            String id = newId(format);
-            Video v = new Video(runDir.resolve("videos").resolve(id));
-            v.data.put("id", id).put("run_id", runDir.getFileName().toString()).put("format", format)
-                    .put("status", "generating").put("created_at", Instant.now().toString());
-            v.data.set("idea", idea);
-            v.data.putArray("history");
-            v.save();
+            return create(runDir, format, idea, "en", null);
+        }
+
+        /** source: id of the video this one is a language version of (null for an original). */
+        public static Video create(Path runDir, String format, JsonNode idea, String language, String source) {
+            String id = newId(format) + (language.equals("en") ? "" : "-" + language);
+            Video v = of(runDir.resolve("videos").resolve(id));
+            synchronized (v) {
+                v.data.put("id", id).put("run_id", runDir.getFileName().toString()).put("format", format)
+                        .put("language", language).put("group", source == null ? id : source)
+                        .put("status", "generating").put("created_at", Instant.now().toString());
+                if (source != null) v.data.put("source_video", source);
+                v.data.set("idea", idea);
+                v.data.putArray("history");
+                v.save();
+            }
             return v;
         }
 
-        public String id() { return data.path("id").asText(); }
+        private long mtime() {
+            try {
+                Path f = folder.resolve("video.json");
+                return Files.exists(f) ? Files.getLastModifiedTime(f).toMillis() : 0;
+            } catch (IOException e) {
+                return 0;
+            }
+        }
 
-        public String format() { return data.path("format").asText(); }
+        synchronized void refreshIfChangedOnDisk() {
+            long m = mtime();
+            if (m != 0 && m != loadedMtime) {
+                try {
+                    data = (ObjectNode) Json.read(folder.resolve("video.json"));
+                    loadedMtime = m;
+                } catch (RuntimeException ignored) {
+                    // file is being replaced right now; keep the in-memory copy
+                }
+            }
+        }
 
-        public String status() { return data.path("status").asText(); }
+        public synchronized String id() { return data.path("id").asText(); }
 
+        public synchronized String format() { return data.path("format").asText(); }
+
+        public synchronized String status() { return data.path("status").asText(); }
+
+        public synchronized String createdAt() { return data.path("created_at").asText(); }
+
+        /** Live data. Mutate only inside synchronized(video) or from the single job thread that owns the video. */
         public ObjectNode data() { return data; }
+
+        /** Thread-safe copy for readers (dashboard, listing). */
+        public synchronized ObjectNode snapshot() { return data.deepCopy(); }
 
         public Path folder() { return folder; }
 
@@ -108,11 +161,15 @@ public final class Store {
 
         public Path runDir() { return folder.getParent().getParent(); }
 
-        public synchronized void reload() { data = (ObjectNode) Json.read(folder.resolve("video.json")); }
+        public synchronized void reload() {
+            data = (ObjectNode) Json.read(folder.resolve("video.json"));
+            loadedMtime = mtime();
+        }
 
         public synchronized void save() {
             data.put("updated_at", Instant.now().toString());
             Json.write(folder.resolve("video.json"), data);
+            loadedMtime = mtime();
         }
 
         public synchronized void setStatus(String status, String note) {

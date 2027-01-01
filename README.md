@@ -117,6 +117,52 @@ Re-authorize these per PC if needed:
 
 Not supported: macOS and Linux, because `tools\` contains Windows binaries.
 
+## Multiple languages (English, Hindi, Telugu, Punjabi + 12 more)
+
+Pick languages in the dashboard's **Languages** picker, or use `--languages en,hi,te,pa` on the CLI. The **first language is the original**. Each other language gets its own video: the same idea and visuals, with an adapted (not literal) script in the native script, a native voice and native captions. Each version is reviewed and approved separately, and the dashboard links the versions together.
+
+| Language | Voice (free) | Captions |
+|----------|--------------|----------|
+| English | Kokoro offline (`KOKORO_VOICE`) | whisper `base.en`, exact word sync |
+| Hindi | Gemini TTS if `GEMINI_API_KEY` is set, else offline Piper `hi_IN-pratham` | whisper multilingual, Nirmala UI font |
+| Telugu | Gemini TTS, else offline Piper `te_IN-venkatesh` | same |
+| Punjabi, Tamil, Bengali, Marathi, Gujarati, Kannada, Malayalam, Spanish, French, German, Portuguese, Arabic, Japanese | Gemini TTS (free key required) | same |
+
+- Set the default languages with `CONTENT_LANGUAGES=en,hi,te` in `.env`.
+- `TTS_INDIC_ENGINE=piper` forces the offline voices. `GEMINI_TTS_VOICE` (or a per-language `GEMINI_TTS_VOICE_TE`) picks the Gemini voice.
+- Gemini voices a whole video in one request, then splits it at natural pauses, to save free-tier quota.
+- Small whisper models sometimes write Hindi in Urdu script. In that case caption timing comes from whisper's word positions instead of text matching.
+- Test without an AI key: `.\yt.cmd selftest --language hi` (or `te`).
+
+## AI fruit drama Stories (🍎 Story format)
+
+This makes Shorts like the viral "AI fruit family" videos: Pixar-style characters with fruit or vegetable heads act out an original dialogue drama that ends on a cliffhanger.
+
+- **Script:** the AI writes a cast (2–4 characters with a fixed look, such as "shiny red apple head, beige cardigan"), 16–24 short emotional lines and a cliffhanger ending.
+- **Voices:** each character gets its own voice (Kokoro for English, Gemini for other languages). Children and teens are pitched higher, so even the single offline Hindi/Telugu voice sounds like different people.
+- **Images:** every shot repeats each visible character's exact look and uses one seed per video, so characters stay as consistent as a text-to-image model allows.
+- **Edit:** quick hard cuts with camera moves (crash zoom on shocks), one big word at a time in the center with a color per speaker, and suspense music ducked under the voices.
+- Works in every language (`--languages en,hi,te`), and is reviewed and approved like other videos.
+- Pick **🍎 Story** in the dashboard, or run `.\yt.cmd run --format story --niche "family drama"`. To test without an AI key, run `.\yt.cmd selftest --format story`.
+
+> **Important:** get a free key at <https://enter.pollinations.ai/keys> and set `POLLINATIONS_TOKEN`. Without it, the image service only runs a small model that draws humans instead of fruit-headed characters, and it waits 45 s per image. With the key the app uses **Z-Image Turbo** (`IMAGE_MODEL`), which follows these prompts and has no wait.
+
+Stories and characters are original. Don't copy other creators' plots or characters.
+
+## AI songs (ACE-Step 1.5, GPU PCs)
+
+The **Song** format makes an original song Short:
+1. The AI writes lyrics in your language plus style tags, such as "telugu folk pop, dholak, flute, energetic male vocals".
+2. **ACE-Step 1.5** sings it. It's open source, free for commercial use and covers 50+ languages.
+3. The track is cut into one scene per lyric section, with animated visuals and lyric captions.
+
+Other languages get natively rewritten lyrics, not translations.
+
+- **Needs** an NVIDIA GPU with 4 GB+ VRAM, git and about 15 GB of disk. Install once with `powershell -ExecutionPolicy Bypass -File .\setup-songs.ps1`.
+- The hardware check turns songs on automatically on such PCs (`SONGS_ENABLED=auto`). The app starts the ACE-Step server on demand; the first song downloads about 10 GB of models.
+- **On a PC without a GPU** the Song button is locked, because ACE-Step is far too slow on a CPU.
+- Uploads are labeled as AI-generated. Review lyrics for originality before publishing.
+
 ## Setup (Windows, one time)
 
 You don't need to install Java or Maven: `setup.ps1` downloads a portable Java 21 into `tools\jre`.
@@ -134,7 +180,7 @@ powershell -ExecutionPolicy Bypass -File .\setup.ps1   # downloads FFmpeg, yt-dl
 | Key | Get it at | Without it |
 |-----|-----------|-----------|
 | `YOUTUBE_API_KEY` | [Google Cloud Console](https://console.cloud.google.com/): enable **YouTube Data API v3**, then create an API key | yt-dlp is used instead, with no subscriber counts. |
-| `PEXELS_API_KEY` / `PIXABAY_API_KEY` | <https://www.pexels.com/api/>, <https://pixabay.com/api/docs/> | AI images only |
+| `PEXELS_API_KEY` / `PIXABAY_API_KEY` | Pexels paused new keys in Sep 2026; Pixabay may not issue them either. Existing keys still work. | AI images (the default) |
 | `client_secret.json` | Google Cloud: **OAuth client ID** of type **Desktop app**. Add yourself as a test user, then run `.\yt.cmd auth` once. | You can approve, but uploading fails. |
 
 ## Usage

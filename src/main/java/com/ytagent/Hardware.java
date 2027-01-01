@@ -172,6 +172,11 @@ public final class Hardware {
         p.put("TTS_THREADS", String.valueOf(Math.max(1, Math.min(s.cores(), 8))));
         boolean small = Files.exists(Config.get().path("WHISPER_SMALL_MODEL", "tools/whisper/ggml-small.en.bin"));
         p.put("WHISPER_MODEL", t >= 1 && small ? "tools/whisper/ggml-small.en.bin" : "tools/whisper/ggml-base.en.bin");
+        boolean smallMulti = Files.exists(Config.get().path("WHISPER_SMALL_MULTI_MODEL", "tools/whisper/ggml-small.bin"));
+        p.put("WHISPER_MULTI_MODEL", t >= 1 && smallMulti ? "tools/whisper/ggml-small.bin" : "tools/whisper/ggml-base.bin");
+        // ACE-Step songs need an NVIDIA GPU with 4 GB+ VRAM (AMD/ROCm users can pin SONGS_ENABLED=true).
+        boolean nvidia4 = s.gpus().stream().anyMatch(g -> g.vendor().equals("nvidia") && g.vramMb() >= 4000);
+        p.put("SONGS_ENABLED", String.valueOf(nvidia4 && com.ytagent.media.SongGen.installed()));
         return p;
     }
 

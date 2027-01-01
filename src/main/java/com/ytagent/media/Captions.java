@@ -62,12 +62,15 @@ public final class Captions {
     }
 
     public static String build(List<Scene> scenes, Config.Format f, boolean karaoke) {
+        return build(scenes, f, karaoke, Config.get().str("CAPTION_FONT", "Arial"));
+    }
+
+    public static String build(List<Scene> scenes, Config.Format f, boolean karaoke, String font) {
         boolean vertical = f.isShort();
         int w = f.width(), h = f.height();
         int captionSize = vertical ? 92 : Math.round(h * 0.055f);
         int titleSize = vertical ? 78 : Math.round(h * 0.06f);
         int marginV = vertical ? Math.round(h * 0.28f) : Math.round(h * 0.07f);
-        String font = Config.get().str("CAPTION_FONT", "Arial");
 
         StringBuilder sb = new StringBuilder();
         sb.append("[Script Info]\nScriptType: v4.00+\nWrapStyle: 0\nScaledBorderAndShadow: yes\n")
@@ -155,6 +158,46 @@ public final class Captions {
                 sb.append(event("Caption", start, end, line.toString()));
             }
         }
+    }
+
+    /**
+     * Story style (like viral "AI fruit" Shorts): one big word at a time in the middle of the screen,
+     * popping in; each speaker's words get their own color.
+     */
+    public static String buildWords(List<Scene> scenes, List<String> speakerColors, Config.Format f, String font) {
+        int w = f.width(), h = f.height();
+        int size = f.isShort() ? 118 : Math.round(h * 0.08f);
+        StringBuilder sb = new StringBuilder();
+        sb.append("[Script Info]\nScriptType: v4.00+\nWrapStyle: 0\nScaledBorderAndShadow: yes\n")
+                .append("PlayResX: ").append(w).append("\nPlayResY: ").append(h).append("\n\n");
+        sb.append("[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
+                + "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, "
+                + "Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n");
+        sb.append(String.format(Locale.ROOT,
+                "Style: Word,%s,%d,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,1,0,1,%d,4,5,%d,%d,%d,1%n%n",
+                font, size, f.isShort() ? 9 : 6, w / 12, w / 12, Math.round(h * 0.06f)));
+        sb.append("[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n");
+        String pop = "{\\fad(40,0)\\fscx70\\fscy70\\t(0,90,\\fscx108\\fscy108)\\t(90,160,\\fscx100\\fscy100)}";
+        for (int i = 0; i < scenes.size(); i++) {
+            Scene s = scenes.get(i);
+            String color = speakerColors == null || i >= speakerColors.size() || speakerColors.get(i) == null
+                    ? "" : "{\\c" + speakerColors.get(i) + "}";
+            List<WordTimer.Word> words = s.words();
+            if (words == null || words.isEmpty()) {
+                words = new ArrayList<>();
+                for (Chunk c : chunks(s.narration(), 0, s.speechSeconds(), 1)) words.add(new WordTimer.Word(c.text(), c.start(), c.end()));
+            }
+            for (int k = 0; k < words.size(); k++) {
+                double start = s.start() + words.get(k).start();
+                // each word stays until the next one starts (no flicker); the last one holds briefly
+                double end = k + 1 < words.size() ? s.start() + words.get(k + 1).start()
+                        : Math.min(s.start() + s.totalSeconds(), s.start() + words.get(k).end() + 0.35);
+                if (end - start < 0.04) continue;
+                String text = words.get(k).text().toUpperCase(Locale.ROOT);
+                sb.append(event("Word", start, end, pop + color + escape(text)));
+            }
+        }
+        return sb.toString();
     }
 
     private static String event(String style, double start, double end, String text) {

@@ -10,7 +10,11 @@ import java.util.Map;
 public final class Config {
     public record Format(String name, int width, int height, int minSeconds, int maxSeconds,
                          String sceneCount, String orientation) {
-        public boolean isShort() { return name.equals("short"); }
+        public boolean isShort() { return name.equals("short") || name.equals("song") || name.equals("story"); }
+
+        public boolean isSong() { return name.equals("song"); }
+
+        public boolean isStory() { return name.equals("story"); }
     }
 
     private static Config instance;
@@ -103,11 +107,13 @@ public final class Config {
     public Format format(String name) {
         return switch (name) {
             case "short" -> new Format("short", 1080, 1920, 30, 58, "5-8", "portrait");
+            case "song" -> new Format("song", 1080, 1920, 30, 59, "4-6", "portrait");
+            case "story" -> new Format("story", 1080, 1920, 40, 60, "14-24", "portrait");
             case "long" -> {
                 String[] wh = str("LONG_RESOLUTION", "1920x1080").toLowerCase().split("x");
                 yield new Format("long", Integer.parseInt(wh[0]), Integer.parseInt(wh[1]), 300, 600, "18-30", "landscape");
             }
-            default -> throw new IllegalArgumentException("Unknown format: " + name + " (use short|long)");
+            default -> throw new IllegalArgumentException("Unknown format: " + name + " (use short|long|song|story)");
         };
     }
 }

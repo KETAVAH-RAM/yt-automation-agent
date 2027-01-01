@@ -37,10 +37,14 @@ public final class AiImages {
         String full = (prompt.strip() + ", " + style + ", no text, no watermark, no logo").replaceAll("\\s+", " ");
         // Slightly taller than needed: the editor crops the bottom strip where a watermark may appear.
         int w = f.width(), h = (int) Math.round(f.height() * 1.08);
-        String url = "https://image.pollinations.ai/prompt/"
-                + URLEncoder.encode(full, StandardCharsets.UTF_8).replace("+", "%20")
-                + "?" + Http.query(Map.of("width", w, "height", h, "seed", Math.abs(seed % 1_000_000),
-                "nologo", "true", "model", c.str("IMAGE_MODEL", "flux")));
+        String encoded = URLEncoder.encode(full, StandardCharsets.UTF_8).replace("+", "%20");
+        // With a (free) key: the newer API and a strong prompt-following model (Z-Image Turbo, 60 req/min).
+        // Without one: the classic keyless endpoint, which only runs the small "sana" model at 1 image / 45 s.
+        String url = hasToken()
+                ? "https://gen.pollinations.ai/image/" + encoded + "?" + Http.query(Map.of("width", w, "height", h,
+                        "seed", Math.abs(seed % 1_000_000), "nologo", "true", "model", c.str("IMAGE_MODEL", "zimage")))
+                : "https://image.pollinations.ai/prompt/" + encoded + "?" + Http.query(Map.of("width", w, "height", h,
+                        "seed", Math.abs(seed % 1_000_000), "nologo", "true"));
         Path out = c.dataDir().resolve("cache/ai-images").resolve(sha1(url) + ".jpg");
         if (Files.exists(out) && Http.isImage(out)) return out;
 
@@ -56,8 +60,18 @@ public final class AiImages {
             }
             lastRequestAt = System.currentTimeMillis();
             try {
-                Http.download(url, out, headers, Duration.ofMinutes(3));
-                if (Http.isImage(out)) return out;
+                java.net.http.HttpHeaders resp = Http.downloadWithHeaders(url, out, headers, Duration.ofMinutes(3));
+                if (Http.isImage(out)) {
+                    // Remember the public media URL: image-to-video models need the start frame as a URL.
+                    resp.firstValue("link").map(AiImages::linkUrl).ifPresent(u -> {
+                        try {
+                            Files.writeString(urlFile(out), u);
+                        } catch (java.io.IOException ignored) {
+                            // only needed for video motion
+                        }
+                    });
+                    return out;
+                }
                 out.toFile().delete();
                 last = new IllegalStateException("Pollinations returned a non-image response");
             } catch (Http.HttpException e) {
@@ -75,6 +89,24 @@ public final class AiImages {
             sleep(5000L * (attempt + 1));
         }
         throw new IllegalStateException("AI image failed: " + shortMsg(last));
+    }
+
+    static Path urlFile(Path image) { return image.resolveSibling(image.getFileName() + ".url"); }
+
+    /** `<https://media.pollinations.ai/abc>; rel="enclosure"` -> https://media.pollinations.ai/abc */
+    static String linkUrl(String header) {
+        Matcher m = Pattern.compile("<([^>]+)>").matcher(header);
+        return m.find() ? m.group(1) : header.strip();
+    }
+
+    /** Public URL of a generated image (for image-to-video), or null if unknown. */
+    public static String publicUrl(Path image) {
+        try {
+            Path f = urlFile(image);
+            return Files.exists(f) ? Files.readString(f).strip() : null;
+        } catch (java.io.IOException e) {
+            return null;
+        }
     }
 
     private static String shortMsg(RuntimeException e) {

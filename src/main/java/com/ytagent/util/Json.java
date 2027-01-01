@@ -46,7 +46,8 @@ public final class Json {
 
     public static JsonNode read(Path file) {
         try {
-            return MAPPER.readTree(file.toFile());
+            // Files.readAllBytes opens with delete-sharing on Windows, so a concurrent atomic rename still works.
+            return MAPPER.readTree(Files.readAllBytes(file));
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
@@ -56,9 +57,26 @@ public final class Json {
     public static void write(Path file, Object value) {
         try {
             Files.createDirectories(file.getParent());
-            Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
+            Path tmp = file.resolveSibling(file.getFileName() + "." + java.util.UUID.randomUUID().toString().substring(0, 8) + ".tmp");
             Files.writeString(tmp, write(value));
-            Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            for (int attempt = 0; ; attempt++) {
+                try {
+                    Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                    return;
+                } catch (java.nio.file.AccessDeniedException e) {
+                    // Another process (antivirus, a reader on a network share) briefly holds the file.
+                    if (attempt >= 20) {
+                        Files.deleteIfExists(tmp);
+                        throw e;
+                    }
+                    try {
+                        Thread.sleep(50L * (attempt + 1));
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        throw new IOException(ie);
+                    }
+                }
+            }
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }

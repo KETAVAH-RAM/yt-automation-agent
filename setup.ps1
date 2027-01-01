@@ -55,6 +55,13 @@ New-Item -ItemType Directory -Force $voices | Out-Null
 $voice = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/ryan/high/en_US-ryan-high.onnx"
 Get-File $voice (Join-Path $voices "en_US-ryan-high.onnx")
 Get-File "$voice.json" (Join-Path $voices "en_US-ryan-high.onnx.json")
+# Offline Hindi + Telugu voices (Punjabi and other languages use the free Gemini TTS key instead).
+$pv = "https://huggingface.co/rhasspy/piper-voices/resolve/main"
+foreach ($v in @("hi/hi_IN/pratham/medium/hi_IN-pratham-medium", "te/te_IN/venkatesh/medium/te_IN-venkatesh-medium")) {
+    $n = Split-Path $v -Leaf
+    Get-File "$pv/$v.onnx" (Join-Path $voices "$n.onnx")
+    Get-File "$pv/$v.onnx.json" (Join-Path $voices "$n.onnx.json")
+}
 
 Write-Host "[4/7] Kokoro TTS (sherpa-onnx) + whisper.cpp word timing"
 $sherpaExe = Get-ChildItem (Join-Path $tools "sherpa") -Recurse -Filter sherpa-onnx-offline-tts.exe -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -77,11 +84,14 @@ if (-not (Test-Path (Join-Path $tools "whisper\Release\whisper-cli.exe"))) {
     tar.exe -xf $zip -C (Join-Path $tools "whisper"); Remove-Item -Force $zip
 }
 Get-File "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin" (Join-Path $tools "whisper\ggml-base.en.bin")
+# Multilingual model for Hindi/Telugu/Punjabi/... caption timing.
+Get-File "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin" (Join-Path $tools "whisper\ggml-base.bin")
 # Stronger PCs (12 GB+ RAM or a dedicated GPU) also get the more accurate small.en model; the app picks it automatically.
 $ramGb = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
 $hasGpu = [bool](Get-Command nvidia-smi -ErrorAction SilentlyContinue) -or [bool](Get-CimInstance Win32_VideoController | Where-Object { $_.Name -match 'Radeon|AMD|GeForce|RTX|Arc' })
 if ($ramGb -ge 12 -or $hasGpu) {
     Get-File "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en.bin" (Join-Path $tools "whisper\ggml-small.en.bin")
+    Get-File "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin" (Join-Path $tools "whisper\ggml-small.bin")
 }
 
 Write-Host "[5/7] Portable Java 21 (so this folder runs on any Windows x64 PC without installing Java)"

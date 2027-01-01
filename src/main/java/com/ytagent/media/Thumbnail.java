@@ -49,12 +49,19 @@ public final class Thumbnail {
             g.fillRect(0, 0, w, h);
 
             String text = headline == null ? "" : headline.toUpperCase(Locale.ROOT).strip();
+            if (text.isEmpty()) {
+                // Nothing to write: save the plain framed image instead of failing the whole video.
+                g.dispose();
+                writeJpeg(img, out);
+                return;
+            }
             int size = vertical ? 96 : 110;
             List<String> lines;
             Font font;
+            String family = new Font("Arial", Font.BOLD, 12).canDisplayUpTo(text) == -1 ? "Arial" : "Nirmala UI";
             do {
-                font = new Font("Arial", Font.BOLD, size);
-                lines = wrap(text, g.getFontMetrics(font).stringWidth("W") > 0 ? font : font, g, w - 80);
+                font = new Font(family, Font.BOLD, size);
+                lines = wrap(text, font, g, w - 80);
                 size -= 6;
             } while ((lines.size() > 3 || lines.size() * size * 1.1 > h * 0.55) && size > 40);
 

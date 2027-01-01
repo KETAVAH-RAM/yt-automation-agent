@@ -56,6 +56,10 @@ public final class Http {
 
     /** POSTs JSON; retries rate limits (429) and server errors with backoff. */
     public static JsonNode postJson(String url, Map<String, String> headers, JsonNode body, Duration timeout) {
+        return postJson(url, headers, body, timeout, 3);
+    }
+
+    public static JsonNode postJson(String url, Map<String, String> headers, JsonNode body, Duration timeout, int maxRetries) {
         for (int attempt = 0; ; attempt++) {
             HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(url)).timeout(timeout)
                     .header("Content-Type", "application/json")
@@ -63,7 +67,7 @@ public final class Http {
             headers.forEach(b::header);
             HttpResponse<String> r = send(b.build(), HttpResponse.BodyHandlers.ofString());
             int s = r.statusCode();
-            if ((s == 429 || s >= 500) && attempt < 3) {
+            if ((s == 429 || s >= 500) && attempt < maxRetries) {
                 long wait = r.headers().firstValue("retry-after").map(v -> {
                     try { return Long.parseLong(v.strip()); } catch (NumberFormatException e) { return 0L; }
                 }).orElse(0L);
@@ -78,6 +82,11 @@ public final class Http {
     public static void download(String url, Path target) { download(url, target, Map.of(), Duration.ofMinutes(5)); }
 
     public static void download(String url, Path target, Map<String, String> headers, Duration timeout) {
+        downloadWithHeaders(url, target, headers, timeout);
+    }
+
+    /** Downloads to target and returns the response headers (e.g. Pollinations' public "Link" URL). */
+    public static java.net.http.HttpHeaders downloadWithHeaders(String url, Path target, Map<String, String> headers, Duration timeout) {
         try {
             Files.createDirectories(target.getParent());
             HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(url)).timeout(timeout)
@@ -97,6 +106,7 @@ public final class Http {
                 throw new HttpException(r.statusCode(), "HTTP " + r.statusCode() + " downloading " + redact(url) + detail);
             }
             Files.move(part, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            return r.headers();
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.ytagent.Config;
 import com.ytagent.media.Captions;
+import com.ytagent.media.Cast;
 import com.ytagent.media.Ffmpeg;
 import com.ytagent.media.Music;
 import com.ytagent.media.Thumbnail;
@@ -46,6 +47,7 @@ public final class VideoEditorAgent {
         JsonNode assets = video.data().path("assets");
         Path dir = video.folder();
         int n = assets.size();
+        boolean song = video.data().path("continuous_audio").asBoolean(false);
         if (n == 0) throw new IllegalStateException("No scene assets to edit");
         try {
             Files.createDirectories(dir.resolve("render"));
@@ -53,7 +55,10 @@ public final class VideoEditorAgent {
             throw new UncheckedIOException(e);
         }
 
-        String transitionSetting = c.str("TRANSITIONS", "auto").toLowerCase(Locale.ROOT);
+        boolean story = f.isStory();
+        // Dialogue dramas use quick hard cuts between lines (like the viral fruit Shorts).
+        String transitionSetting = story ? c.str("STORY_TRANSITIONS", "none").toLowerCase(Locale.ROOT)
+                : c.str("TRANSITIONS", "auto").toLowerCase(Locale.ROOT);
         double tr = transitionSetting.equals("none") || n < 2 ? 0
                 : Math.max(0.2, Math.min(1.0, c.num("TRANSITION_SECONDS", 0.45)));
 
@@ -62,7 +67,10 @@ public final class VideoEditorAgent {
         double total = 0;
         for (int i = 0; i < n; i++) {
             double speech = assets.get(i).path("speech_seconds").asDouble();
-            durs[i] = Math.max(speech + (i == n - 1 ? 0.9 : 0.35), tr + 0.6);
+            // Songs must play back without gaps, so scenes are exactly as long as their audio slice.
+            durs[i] = song ? speech + (i == n - 1 ? 0.3 : 0)
+                    : story ? speech + (i == n - 1 ? 1.2 : 0.18)
+                    : Math.max(speech + (i == n - 1 ? 0.9 : 0.35), tr + 0.6);
             starts[i] = total;
             total += durs[i];
         }
@@ -106,19 +114,29 @@ public final class VideoEditorAgent {
                     WordTimer.fromJson(assets.get(i).path("words"))));
         }
         boolean karaoke = !c.str("CAPTION_STYLE", "karaoke").equalsIgnoreCase("simple");
+        String font = VideoGeneratorAgent.lang(video).captionFont();
+        String ass;
+        if (story || c.str("CAPTION_STYLE", "karaoke").equalsIgnoreCase("word")) {
+            Cast cast = new Cast(video.data().path("script").path("characters"));
+            List<String> colors = new ArrayList<>();
+            for (int i = 0; i < n; i++) colors.add(cast.color(scenes.path(i).path("speaker").asText("")));
+            ass = Captions.buildWords(captionScenes, colors, f, font);
+        } else {
+            ass = Captions.build(captionScenes, f, karaoke, font);
+        }
         try {
-            Files.writeString(dir.resolve("captions.ass"), Captions.build(captionScenes, f, karaoke));
+            Files.writeString(dir.resolve("captions.ass"), ass);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
 
         Log.info(NAME, "Final pass: look FX, captions, progress bar, music, sound effects");
-        Music.Track music = finalPass(dir, f, starts, total, tr, video.data().path("script").path("music_mood").asText(""));
+        Music.Track music = finalPass(dir, f, starts, total, tr, video.data().path("script").path("music_mood").asText(""), song);
 
         Ffmpeg.run(dir, List.of("-ss", fmt(Math.min(total * 0.3, 20)), "-i", "render/body.mp4", "-frames:v", "1", "-q:v", "2", "render/frame.jpg"));
-        Thumbnail.render(dir.resolve("render/frame.jpg"),
-                video.data().path("script").path("thumbnail_text").asText(video.data().path("script").path("title").asText()),
-                dir.resolve("thumbnail.jpg"), f.isShort());
+        String thumbText = video.data().path("script").path("thumbnail_text").asText("").strip();
+        if (thumbText.isEmpty()) thumbText = video.data().path("script").path("title").asText("").replace("#Shorts", "").strip();
+        Thumbnail.render(dir.resolve("render/frame.jpg"), thumbText, dir.resolve("thumbnail.jpg"), f.isShort());
 
         ObjectNode render = video.data().putObject("render");
         render.put("file", "final.mp4").put("thumbnail", "thumbnail.jpg")
@@ -165,10 +183,12 @@ public final class VideoEditorAgent {
             for (int k = 0; k < clips.size(); k++) {
                 Clip cl = clips.get(k);
                 String cam = k == 0 && !camera.isEmpty() ? camera : AUTO_CAMERAS[Math.floorMod(index + k, AUTO_CAMERAS.length)];
-                if (cl.type().equals("video")) {
+                if (cl.type().equals("video") || cl.type().equals("ai_video")) {
                     args.addAll(List.of("-stream_loop", "-1", "-i", cl.path().toString()));
+                    // AI motion clips already move: only the punchy crash zoom is layered on top of them.
+                    String cam2 = cl.type().equals("ai_video") && !cam.equals("crash_zoom") ? "none" : cam;
                     fc.append("[%d:v]scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d,setsar=1,fps=%d,trim=duration=%s,setpts=PTS-STARTPTS%s[c%d];"
-                            .formatted(k, w, h, w, h, fps, fmt(seg), videoCamera(cam, w, h, fps), k));
+                            .formatted(k, w, h, w, h, fps, fmt(seg), videoCamera(cam2, w, h, fps), k));
                 } else {
                     args.addAll(List.of("-i", cl.path().toString()));
                     int frames = (int) Math.ceil(seg * fps) + 1;
@@ -275,7 +295,8 @@ public final class VideoEditorAgent {
         Ffmpeg.run(dir, args);
     }
 
-    private static Music.Track finalPass(Path dir, Config.Format f, double[] starts, double total, double tr, String mood) {
+    private static Music.Track finalPass(Path dir, Config.Format f, double[] starts, double total, double tr, String mood,
+                                         boolean song) {
         Config c = Config.get();
         int fps = (int) c.num("VIDEO_FPS", 30);
         List<String> args = new ArrayList<>(List.of("-i", "render/body.mp4", "-i", "render/voice.wav"));
@@ -291,7 +312,7 @@ public final class VideoEditorAgent {
             fc.append("[v];");
         }
 
-        Music.Track music = Music.pick(mood, total);
+        Music.Track music = song ? null : Music.pick(mood, total);
         fc.append("[1:a]aformat=sample_rates=48000:channel_layouts=stereo");
         fc.append(music != null ? ",asplit=2[voice][vkey];" : "[voice];");
         List<String> mix = new ArrayList<>(List.of("[voice]"));
@@ -304,7 +325,7 @@ public final class VideoEditorAgent {
             mix.add("[music]");
         }
         int cuts = starts.length - 1;
-        if (tr > 0 && cuts > 0 && c.bool("SFX", true)) {
+        if (tr > 0 && cuts > 0 && c.bool("SFX", true) && !song) {
             makeWhoosh(dir, c.num("SFX_VOLUME", 0.25));
             args.addAll(List.of("-i", "render/whoosh.wav"));
             fc.append("[%d:a]aformat=sample_rates=48000:channel_layouts=stereo,asplit=%d".formatted(nextInput++, cuts));

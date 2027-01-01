@@ -33,7 +33,7 @@ public final class ApprovalAgent {
         if (exists) {
             double d = Ffmpeg.duration(file);
             if (f.isShort()) {
-                check(checks, "Shorts length 15-60s", d >= 15 && d <= 60, "%.1fs".formatted(d));
+                check(checks, "Shorts length 15-180s", d >= 15 && d <= 180, "%.1fs".formatted(d));
             } else {
                 check(checks, "Long-form length >= 4 min", d >= 240, "%.1f min".formatted(d / 60));
             }
@@ -51,7 +51,9 @@ public final class ApprovalAgent {
 
         Log.info(NAME, "Reviewing script and metadata with AI");
         JsonNode ai = Ai.askJson("""
-                Review this %s YouTube video before publishing. It uses stock footage + AI voiceover.
+                Review this %s YouTube video before publishing. %s
+                Language: %s - judge the %s text as a native speaker (fluency, natural phrasing, correct script).
+                Write summary, strengths, issues and revision_feedback in ENGLISH.
                 Title: %s
                 Description: %s
                 Tags: %s
@@ -69,7 +71,13 @@ public final class ApprovalAgent {
                 JSON schema:
                 {"score":0,"verdict":"approve|revise","summary":"...","strengths":["..."],"issues":["..."],
                  "policy_flags":["..."],"revision_feedback":"...","suggested_title":"..."}
-                """.formatted(f.name(), title, script.path("description").asText(), Json.write(script.path("tags")),
+                """.formatted(f.name(),
+                        f.isSong() ? "It is an AI-generated original song (ACE-Step) with AI visuals; also judge lyric quality and originality."
+                                : f.isStory() ? "It is an original AI-animated dialogue mini-drama with fruit/vegetable-headed characters; "
+                                + "judge hook, suspense, cliffhanger, dialogue naturalness and that it stays family-friendly."
+                                : "It uses stock footage or AI images + AI voiceover.",
+                        VideoGeneratorAgent.lang(video).label(), VideoGeneratorAgent.lang(video).name(),
+                        title, script.path("description").asText(), Json.write(script.path("tags")),
                         script.path("thumbnail_text").asText(), Json.write(script.path("scenes")),
                         video.data().path("render").path("duration_s").asText("?")),
                 "You are a strict YouTube channel editor and brand-safety reviewer.", false, 1);

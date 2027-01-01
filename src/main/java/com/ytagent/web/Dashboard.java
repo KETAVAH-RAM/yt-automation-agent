@@ -8,6 +8,9 @@ import com.sun.net.httpserver.HttpServer;
 import com.ytagent.Config;
 import com.ytagent.Pipeline;
 import com.ytagent.ai.Ai;
+import com.ytagent.media.Lang;
+import com.ytagent.media.SongGen;
+import com.ytagent.media.Tts;
 import com.ytagent.store.Store;
 import com.ytagent.util.Json;
 import com.ytagent.util.Log;
@@ -43,14 +46,40 @@ public final class Dashboard {
 
     public void start(int port) throws IOException {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 0);
+        this.port = port;
+        Pipeline.recoverInterrupted();
         server.setExecutor(Executors.newFixedThreadPool(8));
         server.createContext("/", this::handle);
         server.start();
         Log.info("dashboard", "Open http://localhost:" + port);
     }
 
+    private int port;
+
+    /**
+     * Blocks other websites from driving the local dashboard: the Host header must be localhost (defeats DNS
+     * rebinding), a cross-site Origin is rejected, and POSTs must be JSON (forces a CORS preflight we never allow).
+     */
+    private String blockedReason(HttpExchange ex) {
+        String host = String.valueOf(ex.getRequestHeaders().getFirst("Host")).toLowerCase(java.util.Locale.ROOT);
+        Set<String> okHosts = Set.of("localhost:" + port, "127.0.0.1:" + port, "[::1]:" + port);
+        if (!okHosts.contains(host)) return "bad host";
+        String origin = ex.getRequestHeaders().getFirst("Origin");
+        if (origin != null && !origin.equals("http://" + host) && !origin.equals("null")) return "cross-site request";
+        if (ex.getRequestMethod().equals("POST")) {
+            String ct = String.valueOf(ex.getRequestHeaders().getFirst("Content-Type")).toLowerCase(java.util.Locale.ROOT);
+            if (!ct.startsWith("application/json")) return "POST must be application/json";
+        }
+        return null;
+    }
+
     private void handle(HttpExchange ex) throws IOException {
         try {
+            String blocked = blockedReason(ex);
+            if (blocked != null) {
+                json(ex, 403, Json.object().put("error", "Forbidden: " + blocked));
+                return;
+            }
             String path = ex.getRequestURI().getPath();
             String method = ex.getRequestMethod();
             if (path.equals("/") || path.equals("/index.html")) {
@@ -75,6 +104,15 @@ public final class Dashboard {
                 } catch (RuntimeException ignored) {
                     // invalid AI_PROVIDER is reported via "ai"
                 }
+                ArrayNode langs = s.putArray("languages");
+                List<String> defaults = Lang.parse(null).stream().map(Lang::code).toList();
+                for (Lang l : Lang.all()) {
+                    String engine = Tts.engine(l);
+                    langs.addObject().put("code", l.code()).put("name", l.name()).put("native", l.nativeName())
+                            .put("voice", Tts.describe(l)).put("ready", !engine.equals("none"))
+                            .put("default", defaults.contains(l.code()));
+                }
+                s.put("songs", SongGen.enabled()).put("songs_status", SongGen.status());
                 ArrayNode log = s.putArray("log");
                 List<String> recent = Log.recent();
                 recent.subList(Math.max(0, recent.size() - 80), recent.size()).forEach(log::add);
@@ -84,8 +122,10 @@ public final class Dashboard {
             if (path.equals("/api/videos") && method.equals("GET")) {
                 ArrayNode list = Json.array();
                 for (Store.Video v : Store.allVideos()) {
-                    JsonNode d = v.data();
+                    JsonNode d = v.snapshot();
                     list.addObject().put("id", v.id()).put("format", v.format()).put("status", v.status())
+                            .put("language", d.path("language").asText("en"))
+                            .put("group", d.path("group").asText(v.id()))
                             .put("title", Pipeline.metadata(v).path("title").asText(d.path("idea").path("title").asText()))
                             .put("score", d.path("review").path("score").asInt(0))
                             .put("verdict", d.path("review").path("verdict").asText(""))
@@ -104,9 +144,12 @@ public final class Dashboard {
                 String niche = body.path("niche").asText("").strip();
                 String format = body.path("format").asText("short");
                 int ideas = Math.max(1, Math.min(5, body.path("ideas").asInt(1)));
-                Pipeline.formats(format);
-                submit("Run: " + (niche.isEmpty() ? "auto-discover" : niche) + " [" + format + "]",
-                        () -> Pipeline.run(niche, format, ideas));
+                String languages = body.path("languages").asText("").strip();
+                List<Lang> langs = Lang.parse(languages);
+                Pipeline.validate(Pipeline.formats(format), langs);
+                submit("Run: " + (niche.isEmpty() ? "auto-discover" : niche) + " [" + format + ", "
+                                + String.join("/", langs.stream().map(Lang::code).toList()) + "]",
+                        () -> Pipeline.run(niche, format, ideas, languages));
                 json(ex, 202, Json.object().put("queued", true));
                 return;
             }
@@ -115,7 +158,7 @@ public final class Dashboard {
                 Store.Video video = Store.find(m.group(1));
                 String action = m.group(2);
                 if (action == null && method.equals("GET")) {
-                    ObjectNode d = video.data().deepCopy();
+                    ObjectNode d = video.snapshot();
                     d.set("upload_meta", Pipeline.metadata(video));
                     JsonNode run = Store.readRun(video.runDir());
                     d.set("run", Json.object().put("niche", run.path("niche").asText())
@@ -144,18 +187,20 @@ public final class Dashboard {
                         }
                         case "reject" -> Pipeline.reject(video.id(), body.path("reason").asText(""));
                         case "revise" -> {
-                            requireStatus(video, "pending_review", "rejected", "failed");
                             String fb = body.path("feedback").asText("").strip();
                             if (fb.isEmpty()) throw new IllegalArgumentException("Feedback is required");
-                            video.setStatus("generating", "queued revision");
-                            submit("Revise " + video.id(), () -> Pipeline.revise(video.id(), fb));
+                            Pipeline.queueRevision(video.id());
+                            submit("Revise " + video.id(), () -> Pipeline.revise(video.id(), fb, true));
                         }
                         case "meta" -> {
-                            ObjectNode meta = video.data().putObject("meta");
-                            meta.put("title", body.path("title").asText());
-                            meta.put("description", body.path("description").asText());
-                            ArrayNode tags = meta.putArray("tags");
-                            for (String t : body.path("tags").asText("").split(",")) if (!t.isBlank()) tags.add(t.strip());
+                            requireStatus(video, "pending_review", "rejected", "approved", "failed");
+                            synchronized (video) {
+                                ObjectNode meta = video.data().putObject("meta");
+                                meta.put("title", body.path("title").asText());
+                                meta.put("description", body.path("description").asText());
+                                ArrayNode tags = meta.putArray("tags");
+                                for (String t : body.path("tags").asText("").split(",")) if (!t.isBlank()) tags.add(t.strip());
+                            }
                             video.save();
                         }
                         default -> throw new IllegalArgumentException("Unknown action " + action);

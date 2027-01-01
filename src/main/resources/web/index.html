@@ -212,6 +212,13 @@ ul.clean li { display:flex; gap:8px; font-size:13px; } ul.clean li::before { con
 .tl { position:relative; padding:6px 0 12px; }
 .tl::before { content:""; position:absolute; left:-18px; top:11px; width:10px; height:10px; border-radius:50%; background:var(--panel); border:2px solid var(--accent); }
 .quick { display:flex; gap:6px; flex-wrap:wrap; }
+.langs { display:flex; gap:6px; flex-wrap:wrap; }
+.langs button { border:1px solid var(--line2); background:var(--bg2); color:var(--muted); padding:6px 12px; border-radius:999px; cursor:pointer; font-weight:600; font-size:12.5px; display:flex; gap:6px; align-items:center; }
+.langs button.on { border-color:var(--accent); color:var(--text); background:color-mix(in srgb, var(--accent) 14%, var(--bg2)); }
+.langs button .ord { background:var(--accent); color:#fff; border-radius:999px; font-size:10px; min-width:16px; height:16px; display:grid; place-items:center; }
+.langs button.off { opacity:.45; }
+.thumb .lng { position:absolute; left:8px; bottom:8px; background:rgba(0,0,0,.7); color:#fff; font-size:11px; font-weight:700; padding:2px 7px; border-radius:6px; }
+.seg button.locked { opacity:.45; }
 .counter { font-weight:500; color:var(--dim); } .counter.over { color:#ff6b81; }
 
 /* Console drawer + toasts + modal */
@@ -297,12 +304,16 @@ ul.clean li { display:flex; gap:8px; font-size:13px; } ul.clean li::before { con
                 <button data-v="short" class="on"><svg class="i"><use href="#i-phone"/></svg>Shorts</button>
                 <button data-v="long"><svg class="i"><use href="#i-monitor"/></svg>Long-form</button>
                 <button data-v="both"><svg class="i"><use href="#i-layers"/></svg>Both</button>
+                <button data-v="song" id="songBtn" title="AI song with vocals (needs ACE-Step on a GPU PC)">🎵 Song</button>
+                <button data-v="story" title="AI fruit-character dialogue drama (Pixar-style characters, voices per character)">🍎 Story</button>
               </div></div>
             <div class="field"><label>Ideas per format</label>
               <div class="stepper"><button onclick="step(-1)">−</button><span id="ideas">1</span><button onclick="step(1)">+</button></div></div>
             <div class="spacer"></div>
             <button class="btn primary" id="runBtn" onclick="startRun()"><svg class="i"><use href="#i-spark"/></svg>Run agents</button>
           </div>
+          <div class="field" style="margin-top:14px"><label>Languages <span class="counter" id="langHint">first = original, others = adapted versions</span></label>
+            <div class="langs" id="langPicker"></div></div>
         </div>
         <div class="card">
           <h3>Agent pipeline <span class="hint" id="pipeHint">Idle</span></h3>
@@ -327,7 +338,7 @@ ul.clean li { display:flex; gap:8px; font-size:13px; } ul.clean li::before { con
       <div class="toolbar">
         <div class="search"><svg class="i"><use href="#i-search"/></svg><input class="input" id="q" placeholder="Search titles…" oninput="renderLibrary()"></div>
         <div class="filters" id="statusFilters"></div>
-        <div class="seg" id="libFormat"><button data-v="" class="on">All</button><button data-v="short">Shorts</button><button data-v="long">Long</button></div>
+        <div class="seg" id="libFormat"><button data-v="" class="on">All</button><button data-v="short">Shorts</button><button data-v="long">Long</button><button data-v="song">Songs</button><button data-v="story">Stories</button></div>
       </div>
       <div class="vgrid" id="libGrid"></div>
     </section>
@@ -338,6 +349,7 @@ ul.clean li { display:flex; gap:8px; font-size:13px; } ul.clean li::before { con
         <div class="stack">
           <div class="card"><h3><svg class="i"><use href="#i-cpu"/></svg>This computer <span class="hint" id="sysTier"></span></h3><dl class="kv" id="sysSpecs"></dl></div>
           <div class="card"><h3><svg class="i"><use href="#i-spark"/></svg>AI providers <span class="hint">first working one is used</span></h3><div id="sysProviders"></div></div>
+          <div class="card"><h3>🌐 Voices per language <span class="hint" id="sysSongs"></span></h3><div id="sysVoices"></div></div>
         </div>
         <div class="card"><h3><svg class="i"><use href="#i-layers"/></svg>Auto-tuned settings <span class="hint">pin values in .env to override</span></h3><dl class="kv" id="sysProfile"></dl></div>
       </div>
@@ -370,7 +382,33 @@ const STAGES = [
   { name:"Upload", desc:"After your approval", icon:"upload", tags:["upload"] },
 ];
 const state = { view:"overview", videos:[], status:{}, selected:null, detail:null, detailJson:"", tab:"review",
-  format:"short", ideas:1, libStatus:"", libFormat:"", lastVideosJson:"" };
+  format:"short", ideas:1, libStatus:"", libFormat:"", lastVideosJson:"", langs:null };
+
+/* ---------- languages ---------- */
+function renderLangs() {
+  const all = state.status.languages || [];
+  if (!all.length) return;
+  if (state.langs === null) {
+    const saved = JSON.parse(localStorage.getItem("langs") || "null");
+    state.langs = saved && saved.length ? saved : all.filter(l => l.default).map(l => l.code);
+    if (!state.langs.length) state.langs = ["en"];
+  }
+  const html = all.map(l => {
+    const i = state.langs.indexOf(l.code);
+    return `<button class="${i >= 0 ? "on" : ""} ${l.ready ? "" : "off"}" title="${esc(l.voice)}" onclick="toggleLang('${l.code}')">
+      ${i >= 0 ? `<span class="ord">${i + 1}</span>` : ""}${esc(l.name)}${l.native !== l.name ? ` <span class="dim">${esc(l.native)}</span>` : ""}</button>`;
+  }).join("");
+  if ($("langPicker").dataset.h !== html) { $("langPicker").innerHTML = html; $("langPicker").dataset.h = html; }
+  const sb = $("songBtn"); if (sb) { sb.classList.toggle("locked", !state.status.songs); sb.title = state.status.songs ? "AI song with vocals (ACE-Step)" : "Songs: " + state.status.songs_status; }
+}
+function toggleLang(code) {
+  const l = (state.status.languages || []).find(x => x.code === code);
+  const i = state.langs.indexOf(code);
+  if (i >= 0) { if (state.langs.length > 1) state.langs.splice(i, 1); }
+  else { if (l && !l.ready && state.format !== "song") toast(`${l.name}: ${l.voice}`, "err"); state.langs.push(code); }
+  localStorage.setItem("langs", JSON.stringify(state.langs)); $("langPicker").dataset.h = ""; renderLangs();
+}
+const langName = (c) => ((state.status.languages || []).find(l => l.code === c) || {}).name || c;
 
 async function api(path, body) {
   const r = await fetch(path, body === undefined ? {} : {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
@@ -438,8 +476,8 @@ applyTheme(localStorage.getItem("theme") || "dark");
 /* ---------- actions ---------- */
 async function startRun() {
   try {
-    await api("/api/runs", { niche:$("niche").value, format:state.format, ideas:state.ideas });
-    toast("Agents started — watch the pipeline", "ok"); refresh();
+    await api("/api/runs", { niche:$("niche").value, format:state.format, ideas:state.ideas, languages:(state.langs || ["en"]).join(",") });
+    toast(`Agents started — ${(state.langs || ["en"]).map(langName).join(", ")}`, "ok"); refresh();
   } catch (e) { toast(e.message, "err"); }
 }
 async function act(action, body, okMsg) {
@@ -487,7 +525,8 @@ function card(v) {
   return `<div class="vcard" onclick="openVideo('${v.id}')">
     <div class="thumb">${thumb ? `<div class="blur" style="background-image:url('${thumb}')"></div><img loading="lazy" src="${thumb}" alt="">`
       : `<div class="ph">${["generating","rendering"].includes(v.status) ? '<span class="spinner" style="width:26px;height:26px;border-width:3px"></span>' : icon("film")}</div>`}
-      <span class="fmt">${v.format === "short" ? "SHORT" : "LONG"}</span>${v.duration_s ? `<span class="dur">${dur(v.duration_s)}</span>` : ""}
+      <span class="fmt">${v.format === "song" ? "🎵 SONG" : v.format === "story" ? "🍎 STORY" : v.format === "short" ? "SHORT" : "LONG"}</span>${v.duration_s ? `<span class="dur">${dur(v.duration_s)}</span>` : ""}
+      ${v.language && v.language !== "en" ? `<span class="lng">${esc(v.language.toUpperCase())}</span>` : ""}
       ${v.has_video ? `<div class="play"><span>${icon("play")}</span></div>` : ""}</div>
     <div class="vbody"><div class="vtitle">${esc(v.title || "Untitled idea")}</div>
       <div class="vmeta">${badge(v.status)}<span>${rel(v.created_at)}</span>${ring(v.score)}</div></div></div>`;
@@ -549,6 +588,10 @@ function renderLibrary() {
 }
 function renderSystem() {
   const st = state.status, sp = st.specs;
+  $("sysSongs").textContent = "Songs: " + (st.songs ? "ready" : "off");
+  $("sysSongs").title = st.songs_status || "";
+  $("sysVoices").innerHTML = (st.languages || []).filter(l => l.default || l.ready).map(l => `<div class="prov"><div><b>${esc(l.name)}</b> <span class="dim">${esc(l.native)}</span>
+    <div class="muted" style="font-size:12px">${esc(l.voice)}</div></div><span class="chip" style="margin-left:auto;color:${l.ready ? "var(--ok)" : "var(--dim)"}">${l.ready ? "ready" : "needs Gemini key"}</span></div>`).join("");
   $("sysTier").textContent = st.tier ? "Tier " + st.tier.toUpperCase() : "";
   $("sysSpecs").innerHTML = sp ? [
     ["Computer", sp.host], ["CPU cores", sp.cores], ["RAM", Math.round(sp.ramMb / 1024) + " GB"],
@@ -564,6 +607,7 @@ function renderSystem() {
 }
 function renderChrome() {
   const st = state.status;
+  renderLangs();
   $("tierName").textContent = st.tier ? st.tier.toUpperCase() : "—";
   $("tierHw").textContent = (st.hw || "").replace(/^[^:]+:\s*/, "").replace(/ -> tier \w+$/, "");
   $("aiChip").textContent = "AI: " + ((st.providers || []).find(p => p.configured)?.label || st.ai || "—");
@@ -625,7 +669,10 @@ function renderDetail(force) {
   $("drawer").innerHTML = `
   <div class="dhead">
     <div style="flex:1;min-width:0"><h2>${esc(m.title || v.idea?.title || "Untitled")}</h2>
-      <div class="meta">${badge(v.status)}<span class="chip">${icon(v.format === "short" ? "phone" : "monitor")}${v.format === "short" ? "Short" : "Long-form"}</span>
+      <div class="meta">${badge(v.status)}<span class="chip">${icon(v.format === "long" ? "monitor" : "phone")}${v.format === "song" ? "Song" : v.format === "story" ? "Story" : v.format === "short" ? "Short" : "Long-form"}</span>
+        <span class="chip">🌐 ${esc(langName(v.language || "en"))}</span>
+        ${state.videos.filter(x => x.group === (v.group || v.id) && x.id !== v.id).map(x =>
+          `<a class="chip" style="cursor:pointer" onclick="openVideo('${x.id}')">↔ ${esc(langName(x.language))}</a>`).join("")}
         <span>Niche: <b style="color:var(--text)">${esc(run.chosen?.sub_niche || run.niche || "—")}</b></span><span class="dim">${esc(v.id)}</span>
         ${v.youtube_url ? `<a href="${esc(v.youtube_url)}" target="_blank" class="chip" style="color:var(--info)">${icon("yt")}Open on YouTube</a>` : ""}</div></div>
     <button class="btn icon ghost" onclick="loadDetail(true)" title="Refresh">${icon("refresh")}</button>
@@ -633,16 +680,18 @@ function renderDetail(force) {
   </div>
   <div class="dbody">
     <div class="player">
-      ${rend.file ? `<div class="frame ${v.format === "short" ? "short" : "long"}"><video controls preload="metadata" src="/media/${v.id}/final.mp4?t=${ver}"></video></div>
+      ${rend.file ? `<div class="frame ${v.format === "long" ? "long" : "short"}"><video controls preload="metadata" src="/media/${v.id}/final.mp4?t=${ver}"></video></div>
         <div class="facts"><span class="chip">${icon("clock")}${dur(rend.duration_s)}</span><span class="chip">${rend.width}×${rend.height}</span>
           <span class="chip">${rend.size_mb} MB</span><span class="chip">🎙 ${esc(v.tts_engine || "")}</span>
-          ${rend.music ? `<span class="chip">🎵 music</span>` : ""}${rend.transitions ? `<span class="chip">✨ transitions</span>` : ""}</div>
+          ${rend.music ? `<span class="chip">🎵 music</span>` : ""}${rend.transitions ? `<span class="chip">✨ transitions</span>` : ""}
+          ${v.motion && v.motion.clips ? `<span class="chip" title="AI video clips (${v.motion.pollen} pollen)">🎬 ${v.motion.clips} motion clips</span>` : ""}</div>
         <img class="thumbimg" src="/media/${v.id}/thumbnail.jpg?t=${ver}" alt="thumbnail">`
         : `<div class="producing"><div><span class="spinner" style="width:28px;height:28px;border-width:3px;margin:0 auto 12px"></span>
            ${busy ? "Agents are producing this video…" : "No render available."}</div></div>`}
     </div>
     <div>
       ${v.error ? `<div class="alert err" style="margin-bottom:14px">${icon("alert")}<div><b>Production failed</b><br>${esc(v.error)}</div></div>` : ""}
+      ${v.stale_source ? `<div class="alert err" style="margin-bottom:14px">${icon("refresh")}<div><b>Out of date</b><br>The original video was revised after this language version was made. Use <b>Revise</b> (any note) to re-adapt it.</div></div>` : ""}
       ${v.upload_error ? `<div class="alert err" style="margin-bottom:14px">${icon("alert")}<div><b>Upload failed</b><br>${esc(v.upload_error)}</div></div>` : ""}
       ${v.status === "uploaded" ? `<div class="alert okk" style="margin-bottom:14px">${icon("check")}<div>Published${v.youtube_url ? ` — <a href="${esc(v.youtube_url)}" target="_blank">${esc(v.youtube_url)}</a>` : ""}</div></div>` : ""}
       <div class="tabs">
@@ -698,7 +747,7 @@ function renderDetail(force) {
         <div class="card">
           <div class="row" style="margin-bottom:6px;align-items:center">${s.music_mood ? `<span class="chip">🎵 ${esc(s.music_mood)}</span>` : ""}
             ${s.thumbnail_text ? `<span class="chip">🖼 ${esc(s.thumbnail_text)}</span>` : ""}<span class="chip">${scenes.length} scenes</span></div>
-          ${scenes.map((sc, i) => `<div class="scene"><span class="no">${i + 1}</span><div><div>${esc(sc.narration)}</div>
+          ${scenes.map((sc, i) => `<div class="scene"><span class="no">${i + 1}</span><div><div>${sc.speaker ? `<b style="color:var(--accent)">${esc(sc.speaker)}${sc.emotion ? ` <span class="dim">(${esc(sc.emotion)})</span>` : ""}:</b> ` : ""}${esc(sc.narration)}</div>
             <div class="tags">${sc.camera ? `<span class="chip">🎥 ${esc(sc.camera.replace("_", " "))}</span>` : ""}
               ${sc.on_screen_text ? `<span class="chip" style="color:#ffd84d">T ${esc(sc.on_screen_text)}</span>` : ""}
               <span class="chip">🔎 ${esc(sc.visual_query)}</span></div>

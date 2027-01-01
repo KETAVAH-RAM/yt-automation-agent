@@ -27,20 +27,38 @@ public final class WordTimer {
 
     static Path model() { return Config.get().path("WHISPER_MODEL", "tools/whisper/ggml-base.en.bin"); }
 
-    public static boolean enabled() {
-        return Config.get().bool("WORD_TIMESTAMPS", true) && Files.exists(cli()) && Files.exists(model());
+    /** English uses the faster .en model; other languages need the multilingual one. */
+    static Path model(Lang lang) {
+        return lang.code().equals("en") ? model()
+                : Config.get().path("WHISPER_MULTI_MODEL", "tools/whisper/ggml-base.bin");
+    }
+
+    public static boolean enabled() { return enabled(Lang.of("en")); }
+
+    public static boolean enabled(Lang lang) {
+        return Config.get().bool("WORD_TIMESTAMPS", true) && Files.exists(cli()) && Files.exists(model(lang));
+    }
+
+    public static List<Word> time(Path wav, String narration, double duration) {
+        return time(wav, narration, duration, Lang.of("en"));
     }
 
     /** Returns timed script words (seconds from the start of this wav), or null when timing is unavailable. */
-    public static List<Word> time(Path wav, String narration, double duration) {
-        if (!enabled()) return null;
+    public static List<Word> time(Path wav, String narration, double duration, Lang lang) {
+        if (!enabled(lang)) return null;
         Path base = wav.resolveSibling(wav.getFileName().toString().replace(".wav", "") + "_words");
         Path wav16 = wav.resolveSibling(wav.getFileName().toString().replace(".wav", "") + "_16k.wav");
         try {
-            Ffmpeg.run(wav.getParent(), List.of("-i", wav.toString(), "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", wav16.toString()));
-            Proc.Result r = Proc.run(List.of(cli().toString(), "-m", model().toString(), "-f", wav16.toString(),
+            List<String> convert = List.of("-i", wav.toString(), "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", wav16.toString());
+            try {
+                Ffmpeg.run(wav.getParent(), convert);
+            } catch (IllegalStateException e) {
+                // Rare transient ffmpeg crash on Windows: one retry is enough.
+                Ffmpeg.run(wav.getParent(), convert);
+            }
+            Proc.Result r = Proc.run(List.of(cli().toString(), "-m", model(lang).toString(), "-f", wav16.toString(),
                     "-t", String.valueOf(Math.max(1, Runtime.getRuntime().availableProcessors())),
-                    "-l", Config.get().str("LANGUAGE", "en"), "-ml", "1", "-sow", "-oj", "-np", "-of", base.toString()),
+                    "-l", lang.code(), "-ml", "1", "-sow", "-oj", "-np", "-of", base.toString()),
                     cli().getParent(), Duration.ofMinutes(10));
             Path json = Path.of(base + ".json");
             if (!r.ok() || !Files.exists(json)) {
@@ -55,7 +73,10 @@ public final class WordTimer {
                         seg.path("offsets").path("to").asDouble() / 1000.0));
             }
             Files.deleteIfExists(json);
-            return align(narration, heard, duration);
+            List<Word> aligned = align(narration, heard, duration);
+            // Small whisper models often write Indic speech in another script (e.g. Hindi as Urdu), so text
+            // never matches; their word timings still mark real speech and pauses, so map words by position.
+            return aligned != null || lang.code().equals("en") ? aligned : positional(narration, heard, duration);
         } catch (Exception e) {
             Log.warn("captions", "word timing failed: " + e.getMessage());
             return null;
@@ -64,7 +85,8 @@ public final class WordTimer {
         }
     }
 
-    static String norm(String s) { return s.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", ""); }
+    /** Letters (any script), combining marks and digits only, so Hindi/Telugu/Punjabi words compare too. */
+    static String norm(String s) { return s.toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{M}\\p{N}]", ""); }
 
     static boolean same(String a, String b) {
         if (a.isEmpty() || b.isEmpty()) return false;
@@ -117,6 +139,25 @@ public final class WordTimer {
             double start = Math.max(s[k], prevEnd);
             double end = Math.max(e[k], start + 0.05);
             out.add(new Word(words[k], start, end));
+            prevEnd = end;
+        }
+        return out;
+    }
+
+    /** Script word i takes the timing of heard word round(i * heard / words). Null when whisper heard too little. */
+    public static List<Word> positional(String narration, List<Word> heard, double duration) {
+        String[] words = narration.strip().split("\\s+");
+        if (heard.size() < Math.max(2, words.length / 2)) return null;
+        List<Word> out = new ArrayList<>();
+        double prevEnd = 0;
+        for (int i = 0; i < words.length; i++) {
+            int k = (int) Math.min(heard.size() - 1, Math.round((double) i * heard.size() / words.length));
+            int next = (int) Math.min(heard.size(), Math.round((double) (i + 1) * heard.size() / words.length));
+            double start = Math.max(heard.get(k).start(), prevEnd);
+            double end = next < heard.size() && next > k ? heard.get(next).start() : Math.max(heard.get(k).end(), start + 0.05);
+            if (i == words.length - 1) end = Math.min(Math.max(end, heard.get(heard.size() - 1).end()), duration);
+            end = Math.max(end, start + 0.05);
+            out.add(new Word(words[i], start, end));
             prevEnd = end;
         }
         return out;

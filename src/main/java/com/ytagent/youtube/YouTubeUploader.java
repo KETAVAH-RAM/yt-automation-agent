@@ -54,6 +54,12 @@ public final class YouTubeUploader {
     /** @return the uploaded YouTube video id */
     public static String upload(Path video, String title, String description, List<String> tags,
                                 Path thumbnail, String privacy) throws IOException {
+        return upload(video, title, description, tags, thumbnail, privacy, Config.get().str("LANGUAGE", "en"));
+    }
+
+    /** @param language the video's own language code (hi, te, ...), so language versions are indexed correctly */
+    public static String upload(Path video, String title, String description, List<String> tags,
+                                Path thumbnail, String privacy, String language) throws IOException {
         Config c = Config.get();
         YouTube yt = new YouTube.Builder(new NetHttpTransport(), JSON, authorize())
                 .setApplicationName("yt-automation-agent").build();
@@ -63,7 +69,8 @@ public final class YouTubeUploader {
                 .setDescription(description.length() > 5000 ? description.substring(0, 5000) : description)
                 .setTags(tags.size() > 30 ? tags.subList(0, 30) : tags)
                 .setCategoryId(c.str("YOUTUBE_CATEGORY_ID", "22"))
-                .setDefaultLanguage(c.str("LANGUAGE", "en"));
+                .setDefaultLanguage(language)
+                .setDefaultAudioLanguage(language);
         VideoStatus status = new VideoStatus()
                 .setPrivacyStatus(privacy)
                 .setSelfDeclaredMadeForKids(false)

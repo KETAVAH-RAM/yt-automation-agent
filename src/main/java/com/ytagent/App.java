@@ -7,6 +7,8 @@ import com.ytagent.agents.VideoGeneratorAgent;
 import com.ytagent.ai.Ai;
 import com.ytagent.media.AiImages;
 import com.ytagent.media.Ffmpeg;
+import com.ytagent.media.Lang;
+import com.ytagent.media.SongGen;
 import com.ytagent.media.StockFootage;
 import com.ytagent.media.Tts;
 import com.ytagent.media.WordTimer;
@@ -29,8 +31,9 @@ public final class App {
             Usage: yt.cmd <command> [options]
 
               serve [--port 8787]                       Approval dashboard (recommended)
-              run [--niche "..."] [--format short|long|both] [--ideas 1]
+              run [--niche "..."] [--format short|long|both|song|story] [--ideas 1] [--languages en,hi,te,pa]
                                                         Niche -> competitors -> generate -> edit -> review
+                                                        (first language = original, others = adapted versions)
               list                                      Show all videos and their status
               approve <videoId> [--privacy private|unlisted|public]
               reject <videoId> [--reason "..."]
@@ -39,7 +42,8 @@ public final class App {
               auth                                      One-time YouTube OAuth login for uploads
               check                                     Verify tools, keys and AI providers
               hardware                                  Show detected CPU/RAM/GPU and the chosen quality tier
-              selftest                                  Render a sample animated Short (no LLM needed)
+              selftest [--language en|hi|te] [--format story]
+                                                        Render a sample Short / AI fruit story (no LLM needed)
             """;
 
     private App() {}
@@ -62,7 +66,7 @@ public final class App {
                 Thread.currentThread().join();
             }
             case "run" -> Pipeline.run(opts.getOrDefault("niche", ""), opts.getOrDefault("format", "short"),
-                    Integer.parseInt(opts.getOrDefault("ideas", "1")));
+                    Integer.parseInt(opts.getOrDefault("ideas", "1")), opts.get("languages"));
             case "list" -> {
                 for (Store.Video v : Store.allVideos()) {
                     System.out.printf("%-28s %-6s %-15s %4s  %s%n", v.id(), v.format(), v.status(),
@@ -78,7 +82,7 @@ public final class App {
                 System.out.println("YouTube upload authorized.");
             }
             case "check" -> System.exit(check() ? 0 : 1);
-            case "selftest" -> selftest();
+            case "selftest" -> selftest(opts.get("language"), opts.get("format"));
             default -> {
                 System.out.println(USAGE);
                 System.exit(2);
@@ -119,10 +123,19 @@ public final class App {
         line("yt-dlp", Files.exists(c.path("YTDLP_PATH", "tools/yt-dlp.exe")), "keyless search + transcripts");
         line("YouTube API key", YouTubeData.hasApiKey(), YouTubeData.hasApiKey() ? "set" : "not set -> using yt-dlp fallback");
         line("Stock footage key", StockFootage.available(), StockFootage.available() ? "set" : "not set -> AI images / gradients");
-        line("AI images", AiImages.enabled(), AiImages.enabled() ? "Pollinations.ai (free, VISUAL_SOURCE="
-                + c.str("VISUAL_SOURCE", "auto") + ")" : "disabled (AI_IMAGES=false)");
+        line("AI images", AiImages.enabled(), !AiImages.enabled() ? "disabled (AI_IMAGES=false)"
+                : AiImages.hasToken() ? "Pollinations key: " + c.str("IMAGE_MODEL", "zimage") + " (good for fruit stories)"
+                : "Pollinations keyless (small 'sana' model, 1 img/45s) - add free POLLINATIONS_TOKEN for Story videos");
+        line("Real motion (AI video)", com.ytagent.media.AiVideo.enabled(), com.ytagent.media.AiVideo.status());
         line("YouTube OAuth client", Files.exists(c.path("YOUTUBE_CLIENT_SECRET", "client_secret.json")),
                 "needed only for auto-upload");
+        line("Song generation", SongGen.enabled(), SongGen.status());
+
+        System.out.println("\nVoices for CONTENT_LANGUAGES=" + c.str("CONTENT_LANGUAGES", "en") + ":");
+        for (Lang l : Lang.parse(null)) {
+            line(l.label(), !Tts.engine(l).equals("none"), Tts.describe(l)
+                    + (WordTimer.enabled(l) ? ", whisper timing" : ", estimated timing") + ", font " + l.captionFont());
+        }
 
         System.out.println("\nAI text providers (AI_PROVIDER=" + c.str("AI_PROVIDER", "ollama") + ", first working one is used):");
         boolean anyAi = false;
@@ -149,7 +162,11 @@ public final class App {
     }
 
     /** Exercises TTS, visuals (stock/AI images) and the animated editor with a canned script (no LLM needed). */
-    private static void selftest() throws Exception {
+    private static void selftest(String language, String format) throws Exception {
+        if ("story".equals(format)) {
+            storySelftest();
+            return;
+        }
         Path run = Store.newRun("selftest");
         ObjectNode idea = Json.object().put("title", "Self test");
         Store.Video video = Store.Video.create(run, "short", idea);
@@ -165,9 +182,61 @@ public final class App {
                  ]}""");
         video.data().set("script", script);
         video.save();
-        VideoGeneratorAgent.produceAssets(video, Config.get().format("short"));
+        Lang lang = Lang.of(language == null ? "en" : language);
+        if (!lang.code().equals("en")) {
+            String[][] t = SELFTEST_TEXT.get(lang.code());
+            if (t == null) throw new IllegalArgumentException("selftest has sample text for: en, " + String.join(", ", SELFTEST_TEXT.keySet()));
+            ObjectNode s = (ObjectNode) script;
+            s.put("title", t[0][0]).put("thumbnail_text", t[0][1]);
+            for (int i = 0; i < 4; i++) {
+                ((ObjectNode) s.withArray("scenes").get(i)).put("narration", t[i + 1][0]).put("on_screen_text", t[i + 1][1]);
+            }
+            video.data().put("language", lang.code());
+            video.save();
+        }
+        VideoGeneratorAgent.produceAssets(video, Config.get().format("short"), lang, null);
         VideoEditorAgent.run(video);
         video.setStatus("rejected", "selftest");
-        System.out.println("Selftest video: " + video.file("final.mp4"));
+        System.out.println("Selftest video (" + lang.name() + "): " + video.file("final.mp4"));
     }
+
+    /** Sample fruit-character mini drama (original) for `selftest --format story`. */
+    private static void storySelftest() {
+        Path run = Store.newRun("selftest-story");
+        Store.Video video = Store.Video.create(run, "story", Json.object().put("title", "Story self test"));
+        JsonNode script = Json.parse("""
+                {"title":"Why Is Lemon Hiding The Cake? #Shorts","description":"Original AI fruit drama self-test. #aifruit #shorts",
+                 "tags":["ai fruit","fruit drama","funny shorts"],"thumbnail_text":"WHERE'S THE CAKE?","music_mood":"playful suspense",
+                 "characters":[
+                  {"name":"Mom Apple","gender":"female","age":"adult","look":"shiny red apple head with a green leaf, big brown eyes, beige knitted cardigan, white top, dark jeans"},
+                  {"name":"Lemon","gender":"male","age":"child","look":"bright yellow lemon head with small green leaf, freckles, blue hoodie, grey shorts, white sneakers"}],
+                 "scenes":[
+                  {"speaker":"Mom Apple","narration":"Lemon, did you see the birthday cake?","emotion":"suspicious","characters":["Mom Apple","Lemon"],"image_prompt":"cozy kitchen, Mom Apple holding an empty cake plate, Lemon standing by the fridge","camera":"crash_zoom"},
+                  {"speaker":"Lemon","narration":"What cake? I was reading all day.","emotion":"nervous","characters":["Mom Apple","Lemon"],"image_prompt":"same kitchen, Lemon hiding hands behind his back, crumbs on his hoodie","camera":"push_in"},
+                  {"speaker":"Mom Apple","narration":"Then why is there frosting on your nose?","emotion":"raising eyebrow","characters":["Mom Apple","Lemon"],"image_prompt":"close-up, Mom Apple leaning down pointing at Lemon's nose","camera":"handheld"},
+                  {"speaker":"Lemon","narration":"That is... sunscreen. Yes, sunscreen.","emotion":"sweating","characters":["Lemon"],"image_prompt":"close-up of Lemon with a white smear on his nose, sweating","camera":"push_in"},
+                  {"speaker":"Mom Apple","narration":"Open your bedroom door. Right now.","emotion":"stern","characters":["Mom Apple","Lemon"],"image_prompt":"hallway at night, Mom Apple marching to a closed bedroom door, Lemon blocking it","camera":"pan_right"},
+                  {"speaker":"Mom Apple","narration":"Oh my... who are all these guests?!","emotion":"shocked","characters":["Mom Apple"],"image_prompt":"Mom Apple in a doorway, shocked, warm light and party balloons glowing inside the room","camera":"crash_zoom"}]}""");
+        video.data().set("script", script);
+        video.save();
+        VideoGeneratorAgent.produceAssets(video, Config.get().format("story"), Lang.of("en"), null);
+        VideoEditorAgent.run(video);
+        video.setStatus("rejected", "selftest");
+        System.out.println("Selftest story video: " + video.file("final.mp4"));
+    }
+
+    /** Sample Hindi/Telugu text for `selftest --language hi|te` (title+thumbnail, then 4 scenes: narration+on-screen). */
+    private static final Map<String, String[][]> SELFTEST_TEXT = Map.of(
+            "hi", new String[][]{
+                    {"3 छोटी आदतें जो आपकी ज़िंदगी बदल देंगी #Shorts", "3 छोटी आदतें"},
+                    {"ज़्यादातर लोग आदतों में फेल होते हैं, क्योंकि वे बहुत बड़ी शुरुआत करते हैं।", "छोटी शुरुआत करें"},
+                    {"पहली आदत: उठते ही अपना बिस्तर ठीक करें।", "आदत 1"},
+                    {"दूसरी आदत: कॉफी से पहले एक गिलास पानी पिएँ।", "आदत 2"},
+                    {"तीसरी आदत: आज पूरा करने वाला एक काम लिख लें।", "आदत 3"}},
+            "te", new String[][]{
+                    {"3 చిన్న అలవాట్లు మీ జీవితాన్ని మార్చేస్తాయి #Shorts", "3 చిన్న అలవాట్లు"},
+                    {"చాలా మంది అలవాట్లలో విఫలమవుతారు, ఎందుకంటే వారు చాలా పెద్దగా మొదలుపెడతారు.", "చిన్నగా మొదలుపెట్టండి"},
+                    {"మొదటి అలవాటు: నిద్ర లేవగానే మీ మంచం సర్దండి.", "అలవాటు 1"},
+                    {"రెండవ అలవాటు: కాఫీకి ముందు ఒక గ్లాసు నీళ్ళు తాగండి.", "అలవాటు 2"},
+                    {"మూడవ అలవాటు: ఈరోజు పూర్తి చేసే ఒక పని రాసుకోండి.", "అలవాటు 3"}});
 }
